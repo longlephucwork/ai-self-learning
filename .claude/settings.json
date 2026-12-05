@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X DELETE repos/longlephucwork/ai-self-learning/git/refs/heads/*)"
+    ]
+  }
+}
