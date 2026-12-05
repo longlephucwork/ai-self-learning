@@ -110,7 +110,13 @@ class Installer(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_simple_install_is_one_question(self):
-        rc, out = self.run_interactive("")                                        # Enter = yes
+        # Pin the sandbox probe instead of the real backend: on some CI runners unshare(1) exists but the
+        # kernel still refuses it (no privilege for user namespaces), so patching _backend alone isn't
+        # enough to simulate "this machine has a working sandbox".
+        with mock.patch.object(install, "sandbox_probe",
+                                return_value=(True, "code sandbox: unshare (network blocked for generated "
+                                                     "code and tools)")):
+            rc, out = self.run_interactive("")                                    # Enter = yes
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.prompts), 1, self.prompts)                         # exactly one question
         for line in ("log your Claude Code sessions", "learn in the background", 'say "learn this"',
@@ -328,7 +334,12 @@ class Installer(unittest.TestCase):
         with mock.patch.object(install, "wsl_version", return_value="WSL1"), redirect_stdout(out):
             self.assertTrue(install.check_prereqs())
         self.assertIn("WSL1, which has no network namespaces", out.getvalue())
-        rc, out = self.run_main("--yes", "--skip-tests")                      # not WSL here: no WSL warnings
+        # Pin the sandbox probe (not just the backend name): a locked-down CI runner can have unshare(1)
+        # present yet still refuse it at the kernel level, which would otherwise reintroduce a "use WSL" hint.
+        with mock.patch.object(install, "sandbox_probe",
+                                return_value=(True, "code sandbox: unshare (network blocked for generated "
+                                                     "code and tools)")):
+            rc, out = self.run_main("--yes", "--skip-tests")                  # not WSL here: no WSL warnings
         self.assertNotIn("WSL", out.replace("WSL gives", ""))
 
     def test_container_detection_and_hint(self):
