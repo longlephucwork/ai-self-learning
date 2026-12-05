@@ -237,6 +237,163 @@ class Contribute(unittest.TestCase):
         with self.assertRaises(export.ExportError):
             export.export(["a"], self.t / "plugin", name="Not Kebab Case")
 
+    # ---------------- remote export (push) ----------------
+
+    def bare_remote(self, name="remote.git"):
+        r = self.t / name
+        subprocess.run(["git", "init", "-q", "--bare", str(r)], check=True)
+        return r
+
+    def remote_files(self, remote, branch="main"):
+        out = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", branch],
+                             capture_output=True, text=True, check=True).stdout
+        return out.splitlines()
+
+    def test_export_writes_a_one_plugin_marketplace(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug", description="My plugin")
+        market = json.loads((dest / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(market["name"], "plug")
+        self.assertIn("name", market["owner"])
+        self.assertEqual(market["plugins"], [{"name": "plug", "source": "./", "description": "My plugin",
+                                              "version": "0.1.0"}])
+
+    def test_export_with_remote_pushes_the_plugin_end_to_end(self):
+        self.add_skill("tidy-notes", "Tidy meeting notes")
+        self.save_registry()
+        from contribute import export
+        remote = self.bare_remote()
+        dest = self.t / "plugin"
+        result = export.export(["tidy-notes"], dest, name="plug", remote=str(remote))
+        pushed = result["pushed"]
+        self.assertEqual(pushed["branch"], "main")
+        self.assertEqual(pushed["remote"], str(remote))
+        files = self.remote_files(remote)
+        self.assertIn("skills/tidy-notes/SKILL.md", files)
+        self.assertIn(".claude-plugin/plugin.json", files)
+        self.assertIn(".claude-plugin/marketplace.json", files)
+        self.assertFalse(any("evals" in f for f in files), files)
+        # a clone of the remote is a working plugin repo
+        clone = self.t / "clone"
+        subprocess.run(["git", "clone", "-q", "-b", "main", str(remote), str(clone)], check=True)
+        self.assertEqual(json.loads((clone / ".claude-plugin" / "plugin.json").read_text())["name"], "plug")
+
+    def test_push_reuses_origin_and_sends_later_exports(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        remote = self.bare_remote()
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug", remote=str(remote))
+        self.add_skill("b", "B skill")
+        self.save_registry()
+        export.export(["a", "b"], dest, name="plug")  # export only: nothing pushed yet
+        self.assertNotIn("skills/b/SKILL.md", self.remote_files(remote))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            export.main(["push", "--dest", str(dest)])  # no --remote: uses origin
+        self.assertIn("skills/b/SKILL.md", self.remote_files(remote))
+        self.assertIn("/plugin install plug@plug", out.getvalue())
+
+    def test_cli_export_with_remote_pushes(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        remote = self.bare_remote()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            export.main(["export", "a", "--dest", str(self.t / "plugin"), "--name", "plug",
+                         "--remote", str(remote)])
+        self.assertIn("pushed", out.getvalue())
+        self.assertIn("skills/a/SKILL.md", self.remote_files(remote))
+
+    def test_push_to_another_branch(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        remote = self.bare_remote()
+        export.export(["a"], self.t / "plugin", name="plug", remote=str(remote), branch="release")
+        self.assertIn("skills/a/SKILL.md", self.remote_files(remote, "release"))
+
+    def test_push_refuses_a_different_origin(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug", remote=str(self.bare_remote("one.git")))
+        with self.assertRaisesRegex(export.ExportError, "already pushes to"):
+            export.push(dest, remote=str(self.bare_remote("two.git")))
+
+    def test_push_needs_a_remote_the_first_time(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug")
+        with self.assertRaisesRegex(export.ExportError, "no remote yet"):
+            export.push(dest)
+
+    def test_push_refuses_uncommitted_changes(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug")
+        (dest / "stray.txt").write_text("not exported")
+        with self.assertRaisesRegex(export.ExportError, "uncommitted"):
+            export.push(dest, remote=str(self.bare_remote()))
+
+    def test_push_refuses_committed_skill_evals(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug")
+        leak = dest / "skills" / "a" / "evals" / "case1"
+        leak.mkdir(parents=True)
+        (leak / "prompt.md").write_text("private")
+        subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(dest), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+                       check=True)
+        remote = self.bare_remote()
+        with self.assertRaisesRegex(export.ExportError, "evals"):
+            export.push(dest, remote=str(remote))
+        self.assertEqual(self.remote_files_or_empty(remote), [])
+
+    def remote_files_or_empty(self, remote):
+        p = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"],
+                           capture_output=True, text=True)
+        return p.stdout.splitlines() if p.returncode == 0 else []
+
+    def test_push_refuses_a_folder_inside_learned(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        with self.assertRaisesRegex(export.ExportError, "inside learned"):
+            export.export(["a"], self.root / "exports" / "plugin", name="plug", remote=str(self.bare_remote()))
+
+    def test_push_refuses_a_folder_that_was_never_exported(self):
+        from contribute import export
+        (self.t / "empty").mkdir()
+        with self.assertRaisesRegex(export.ExportError, "isn't an exported plugin"):
+            export.push(self.t / "empty", remote=str(self.bare_remote()))
+
+    def test_remote_normalization(self):
+        from contribute import export
+        self.assertEqual(export.normalize_remote("me/my-plugin"), "https://github.com/me/my-plugin.git")
+        self.assertEqual(export.normalize_remote("me/my-plugin.git"), "https://github.com/me/my-plugin.git")
+        self.assertEqual(export.normalize_remote("git@github.com:me/p.git"), "git@github.com:me/p.git")
+        with self.assertRaisesRegex(export.ExportError, "token"):
+            export.normalize_remote("https://me:ghp_secret@github.com/me/p.git")
+        with self.assertRaises(export.ExportError):
+            export.normalize_remote("--upload-pack=evil")
+        self.assertEqual(export._marketplace_source("https://github.com/me/p.git"), "me/p")
+        self.assertEqual(export._marketplace_source("git@github.com:me/p.git"), "me/p")
+        self.assertEqual(export._marketplace_source("https://gitlab.com/me/p.git"), "https://gitlab.com/me/p.git")
+
 
 if __name__ == "__main__":
     unittest.main()

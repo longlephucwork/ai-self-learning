@@ -87,7 +87,9 @@ You can also do it all by hand. Run these from `~/ai-self-learning` (on Windows,
 | `python3 registry/install.py list` | what's installed |
 | `python3 registry/install.py uninstall <name>` | remove an installed item |
 | `python3 contribute/export.py list` | what's installed and can be exported |
-| `python3 contribute/export.py export <names...> --dest DIR` | copy installed skills/agents/scripts/tools into a standalone Claude Code plugin at `DIR`, for you to push to a repo of your own |
+| `python3 contribute/export.py export <names...> --dest DIR` | copy installed skills/agents/scripts/tools into a standalone Claude Code plugin at `DIR` |
+| `python3 contribute/export.py export <names...> --dest DIR --remote owner/repo` | same, then push `DIR` to a git remote (GitHub `owner/repo`, or any git URL) so others can install it |
+| `python3 contribute/export.py push --dest DIR` | push an already-exported `DIR` to its remote (add `--remote URL` the first time) |
 
 ## Updates
 
@@ -127,6 +129,6 @@ Run it with no options to see the current values. `--reset every` (or `--reset a
 - Stop the update check: set `"check": false` under `"update"` in `store/config.json`.
 - Status: `python3 install.py --check`.
 
-Your sessions stay on your machine, in `store/`, which only you can read. What the harness learns goes in `learned/`, its own local git repo: each learned item is a commit you can revert, and none of it is ever pushed with the code. If you want to share or reuse what you've learned elsewhere, `contribute/export.py` copies chosen, already-installed skills/agents/scripts/tools (never a draft, and never a skill's session-derived `evals/`) into a separate Claude Code plugin folder that *you* push, when and where you choose.
+Your sessions stay on your machine, in `store/`, which only you can read. What the harness learns goes in `learned/`, its own local git repo: each learned item is a commit you can revert, and none of it is ever pushed with the code. If you want to share or reuse what you've learned elsewhere, `contribute/export.py` copies chosen, already-installed skills/agents/scripts/tools (never a draft, and never a skill's session-derived `evals/`) into a separate Claude Code plugin folder. Nothing is pushed unless you ask: add `--remote` (or run `contribute/export.py push`) to send that folder to a git remote of your choice, ready to install with `/plugin marketplace add`.
 
 How it works in detail: [docs/how-it-works.md](docs/how-it-works.md).

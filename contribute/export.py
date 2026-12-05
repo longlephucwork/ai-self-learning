@@ -11,6 +11,8 @@ approved.
   python3 contribute/export.py list                                  # what can be exported
   python3 contribute/export.py export <names...> --dest DIR          # build/update the plugin at DIR
   python3 contribute/export.py export csv-to-json devops --dest ~/my-claude-plugin --name my-tools
+  python3 contribute/export.py export csv-to-json --dest DIR --remote URL   # ...and push it to a git remote
+  python3 contribute/export.py push --dest DIR [--remote URL] [--branch main] # push an already-exported DIR
 
 Skills are copied without their evals/ (skill-creator's test fixtures, which hold redacted
 snippets of your real sessions) -- that folder never leaves this machine, for any destination.
@@ -22,9 +24,15 @@ exports as that script instead; a real generated tool becomes its own small stan
 bundled with the plugin (no sandboxing there -- review its code before trusting it elsewhere).
 
 DIR becomes its own git repo (if it isn't one already) and each export is one commit, so you can
-see and revert what changed. Nothing is ever pushed: that's for you to do once you're happy with it:
+see and revert what changed. DIR also gets a one-plugin `.claude-plugin/marketplace.json`, so once
+it's pushed anywhere Claude Code can reach, others install it with `/plugin marketplace add <repo>`.
 
-  cd DIR && git remote add origin <url> && git push -u origin main
+Nothing is pushed unless you ask, every time: pass `--remote URL` to `export`, or run `push` after
+looking at DIR. URL is any git remote (GitHub `owner/repo` shorthand works too); it's saved as DIR's
+`origin`, and later pushes reuse it. Before pushing, DIR must have no uncommitted changes and must
+hold no skill `evals/`; DIR can never be inside `learned/`, which stays never-pushed. Credentials
+come from your own git setup (SSH key, credential helper, `gh auth`): a token embedded in the URL is
+refused, so it never lands in DIR/.git/config.
 """
 from __future__ import annotations
 
@@ -307,8 +315,10 @@ def _write_readme(dest: Path, plugin_name: str) -> None:
         if found:
             lines.append(f"- **{label}:** {', '.join(found)}")
     lines += ["", f"Last exported {store.now()}.",
-              "", "Add this directory as a Claude Code plugin (see the Claude Code plugin documentation for the "
-              "current steps), or push it to a remote repo first and point a marketplace entry at that."]
+              "", "## Install", "",
+              "This repo is also a one-plugin marketplace. In Claude Code:", "",
+              f"    /plugin marketplace add <this repo: owner/repo, git URL or local path>",
+              f"    /plugin install {plugin_name}@{plugin_name}"]
     (dest / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -347,6 +357,22 @@ def _write_manifest(dest: Path, *, name: str | None, description: str | None, ve
     return plugin_name
 
 
+def _write_marketplace(dest: Path, plugin_name: str) -> None:
+    """A one-plugin marketplace at the repo root, so the pushed repo is installable as it is:
+    `/plugin marketplace add <repo>` then `/plugin install <plugin>@<plugin>`."""
+    manifest = json.loads((dest / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    path = dest / ".claude-plugin" / "marketplace.json"
+    market = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    market.setdefault("name", plugin_name)
+    market.setdefault("owner", {"name": "ai-self-learning export"})
+    market.setdefault("description", manifest["description"])
+    entry = {"name": plugin_name, "source": "./", "description": manifest["description"],
+             "version": manifest["version"]}
+    others = [p for p in market.get("plugins") or [] if isinstance(p, dict) and p.get("name") != plugin_name]
+    market["plugins"] = [entry, *others]
+    path.write_text(json.dumps(market, indent=2) + "\n", encoding="utf-8")
+
+
 def _ensure_git(dest: Path) -> None:
     if not (dest / ".git").is_dir():
         subprocess.run(["git", "init", "-q", str(dest)], check=True, capture_output=True)
@@ -372,7 +398,7 @@ def _git_commit(dest: Path, message: str) -> str | None:
 # ---------------- export ----------------
 
 def export(names: list[str], dest: Path, *, name: str | None = None, description: str | None = None,
-           version: str | None = None) -> dict:
+           version: str | None = None, remote: str | None = None, branch: str = "main") -> dict:
     picked, notes = resolve(names)
     if not any(picked.values()):
         raise ExportError("nothing to export")
@@ -399,16 +425,116 @@ def export(names: list[str], dest: Path, *, name: str | None = None, description
         added.append(f"tool {n}")
     if tool_names:
         _update_mcp_json(dest, plugin_name, tool_names)
+    _write_marketplace(dest, plugin_name)
     _write_readme(dest, plugin_name)
 
     message = f"export: {', '.join(added)}" + ("\n\n" + "\n".join(notes) if notes else "")
+    if remote is not None:
+        _check_push_target(dest)  # fail before writing anything into learned/
     commit = _git_commit(dest, message)
-    return {"plugin_name": plugin_name, "added": added, "notes": notes, "commit": commit, "dest": str(dest)}
+    result = {"plugin_name": plugin_name, "added": added, "notes": notes, "commit": commit, "dest": str(dest),
+              "pushed": None}
+    if remote is not None:
+        result["pushed"] = push(dest, remote=remote, branch=branch)
+    return result
+
+
+# ---------------- push to a remote ----------------
+
+GITHUB_SHORTHAND = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+URL_CREDENTIALS = re.compile(r"^[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@", re.I)
+
+
+def normalize_remote(remote: str) -> str:
+    """`owner/repo` -> its GitHub https URL; anything else is passed to git as it is (https, ssh, scp-style
+    `git@host:path`, `file://` or a local path to a bare repo)."""
+    remote = (remote or "").strip()
+    if not remote:
+        raise ExportError("empty remote")
+    if remote.startswith("-"):
+        raise ExportError(f"remote {remote!r} can't start with '-'")
+    if URL_CREDENTIALS.match(remote):
+        raise ExportError("remote URL has a password or token in it; drop it and let git's credential helper "
+                          "(or an SSH key, or `gh auth setup-git`) supply it, so it isn't saved in .git/config")
+    if GITHUB_SHORTHAND.match(remote) and not Path(remote).expanduser().exists():
+        repo = remote[:-4] if remote.endswith(".git") else remote
+        return f"https://github.com/{repo}.git"
+    return remote
+
+
+def _git(dest: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    p = subprocess.run(["git", "-C", str(dest), *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        tail = (p.stderr or p.stdout).strip().splitlines()[-5:]
+        raise ExportError(f"git {args[0]} failed: " + " / ".join(tail))
+    return p
+
+
+def _check_push_target(dest: Path) -> None:
+    dest = dest.resolve()
+    root = reg.install_root().resolve()
+    if dest == root or root in dest.parents:
+        raise ExportError(f"{dest} is inside learned/ ({root}), which is never pushed; export somewhere else")
+
+
+def _marketplace_source(url: str) -> str:
+    """What to give `/plugin marketplace add`: owner/repo for GitHub, else the URL itself."""
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else url
+
+
+def push(dest: Path, *, remote: str | None = None, branch: str = "main") -> dict:
+    """Push an exported plugin folder to a git remote. `remote` becomes (or must match) DIR's origin; with
+    no `remote`, the origin it already has is used."""
+    dest = Path(dest).expanduser().resolve()
+    _check_push_target(dest)
+    if not (dest / ".git").is_dir() or not (dest / ".claude-plugin" / "plugin.json").is_file():
+        raise ExportError(f"{dest} isn't an exported plugin (no .git/ or .claude-plugin/plugin.json); "
+                          f"run `export` first")
+    if _git(dest, "check-ref-format", "--branch", branch, check=False).returncode != 0 or branch.startswith("-"):
+        raise ExportError(f"not a valid branch name: {branch!r}")
+    if _git(dest, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode != 0:
+        raise ExportError(f"{dest} has no commits yet; run `export` first")
+    dirty = _git(dest, "status", "--porcelain").stdout.strip()
+    if dirty:
+        raise ExportError(f"{dest} has uncommitted changes; re-run `export` or commit them yourself first:\n{dirty}")
+    leaked = [f for f in _git(dest, "ls-files", "-z").stdout.split("\0")
+              if f.startswith("skills/") and "evals" in f.split("/")]
+    if leaked:
+        raise ExportError("refusing to push: skill evals/ (redacted snippets of your sessions) are committed in "
+                          f"{dest}: {', '.join(leaked[:5])}")
+
+    current = _git(dest, "remote", "get-url", "origin", check=False)
+    current_url = current.stdout.strip() if current.returncode == 0 else None
+    if remote is not None:
+        url = normalize_remote(remote)
+        if current_url is None:
+            _git(dest, "remote", "add", "origin", url)
+        elif current_url != url:
+            raise ExportError(f"{dest} already pushes to {current_url}, not {url}. Push there (leave out "
+                              f"--remote), or change it first: git -C {dest} remote set-url origin <url>")
+    elif current_url is None:
+        raise ExportError(f"{dest} has no remote yet; pass --remote URL (or GitHub owner/repo)")
+    url = current_url or normalize_remote(remote)
+
+    _git(dest, "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+    commit = _git(dest, "rev-parse", "--short", "HEAD").stdout.strip()
+    plugin_name = json.loads((dest / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+    return {"remote": url, "branch": branch, "commit": commit, "plugin_name": plugin_name,
+            "marketplace_source": _marketplace_source(url)}
+
+
+def _print_pushed(p: dict) -> None:
+    print(f"pushed {p['commit']} to {p['remote']} (branch {p['branch']})")
+    print("install it in Claude Code with:")
+    print(f"  /plugin marketplace add {p['marketplace_source']}")
+    print(f"  /plugin install {p['plugin_name']}@{p['plugin_name']}")
 
 
 def cmd_export(args) -> None:
     result = export(args.names, Path(args.dest).expanduser().resolve(), name=args.name,
-                     description=args.description, version=args.version)
+                     description=args.description, version=args.version, remote=args.remote,
+                     branch=args.branch)
     for note in result["notes"]:
         print(f"note: {note}")
     if not result["added"]:
@@ -419,8 +545,15 @@ def cmd_export(args) -> None:
         print(f"commit {result['commit']} in {result['dest']}")
     else:
         print("no changes to commit (already up to date)")
-    print(f"nothing was pushed. When you're ready: cd {result['dest']} && git remote add origin <url> && "
-          f"git push -u origin main")
+    if result["pushed"]:
+        _print_pushed(result["pushed"])
+    else:
+        print(f"nothing was pushed. When you're ready: python3 contribute/export.py push --dest {result['dest']} "
+              f"--remote <url or owner/repo>")
+
+
+def cmd_push(args) -> None:
+    _print_pushed(push(Path(args.dest), remote=args.remote, branch=args.branch))
 
 
 def main(argv=None):
@@ -433,6 +566,12 @@ def main(argv=None):
     p.add_argument("--name", help="plugin name (kebab-case); defaults to the dest folder's name")
     p.add_argument("--description", help="plugin description")
     p.add_argument("--version", help="plugin version (default: bump the patch version, or 0.1.0 if new)")
+    p.add_argument("--remote", help="after exporting, push DIR to this git remote (URL, path, or GitHub owner/repo)")
+    p.add_argument("--branch", default="main", help="remote branch to push to (default: main)")
+    p = sub.add_parser("push", help="push an already-exported plugin folder to a git remote")
+    p.add_argument("--dest", required=True, help="the exported plugin folder")
+    p.add_argument("--remote", help="git remote URL, path, or GitHub owner/repo (default: DIR's existing origin)")
+    p.add_argument("--branch", default="main", help="remote branch to push to (default: main)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "list":
@@ -440,6 +579,9 @@ def main(argv=None):
             return 0
         if a.cmd == "export":
             cmd_export(a)
+            return 0
+        if a.cmd == "push":
+            cmd_push(a)
             return 0
     except ExportError as e:
         sys.exit(f"error: {e}")
