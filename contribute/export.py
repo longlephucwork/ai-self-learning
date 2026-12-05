@@ -47,7 +47,6 @@ from string import Template
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harness_lib import store  # noqa: E402
 from registry import install as reg  # noqa: E402
 
 NAME_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -314,7 +313,10 @@ def _write_readme(dest: Path, plugin_name: str) -> None:
         found = names(folder, suffix)
         if found:
             lines.append(f"- **{label}:** {', '.join(found)}")
-    lines += ["", f"Last exported {store.now()}.",
+    # No timestamp: the README must only change when the plugin does, or a re-export with nothing new
+    # would still make a commit (and bump nothing). `git log` in this repo says when each export ran.
+    version = json.loads((dest / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    lines += ["", f"Version {version}.",
               "", "## Install", "",
               "This repo is also a one-plugin marketplace. In Claude Code:", "",
               f"    /plugin marketplace add <this repo: owner/repo, git URL or local path>",
