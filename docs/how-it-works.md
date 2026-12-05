@@ -394,17 +394,42 @@ It reads only what `review/cli.py approve` already installed -- never a draft wa
 | tool that wraps a script (`"wraps"` in its `tool.json`) | exported as that script instead (it's just an argv wrapper) |
 | tool (generated) | its own small standalone MCP server under `mcp_tools/<name>/server.py`, listed in `.mcp.json`. Self-contained (no dependency on this install) but **not sandboxed** -- review the bundled code before trusting it elsewhere |
 
-The destination gets (or already has) a `.claude-plugin/plugin.json` manifest, a `README.md` listing
-its current contents, and becomes its own git repo if it isn't one; each export is one commit (the
-patch version bumps automatically unless `--version` is given), so you can see and revert what
-changed. **Nothing is ever pushed.** Push it yourself once you're happy with it:
+The destination gets (or already has) a `.claude-plugin/plugin.json` manifest, a one-plugin
+`.claude-plugin/marketplace.json` (so the folder is also a marketplace once pushed), a `README.md`
+listing its current contents, and becomes its own git repo if it isn't one; each export is one
+commit (the patch version bumps automatically unless `--version` is given), so you can see and revert
+what changed.
+
+### Exporting remotely
+
+Nothing is pushed unless you ask on that run. Either export and push in one go, or export, look at
+the folder, then push:
 
 ```bash
-cd ~/my-claude-plugin && git remote add origin <url> && git push -u origin main
+# create an empty repo first, e.g.: gh repo create me/my-tools --private
+python3 contribute/export.py export devops csv-to-json --dest ~/my-claude-plugin --name my-tools --remote me/my-tools
+# later exports: export without --remote, check ~/my-claude-plugin, then
+python3 contribute/export.py push --dest ~/my-claude-plugin            # reuses the saved origin
+python3 contribute/export.py push --dest ~/my-claude-plugin --branch beta   # or another branch
 ```
 
-From there it's an ordinary Claude Code plugin folder: add it locally, or point a marketplace entry
-at the pushed repo, following Claude Code's own plugin documentation.
+`--remote` takes GitHub `owner/repo` shorthand (expanded to `https://github.com/owner/repo.git`) or any
+git URL or path: `git@host:path.git`, `https://...`, `ssh://...`, a local bare repo. It's saved as the
+folder's `origin`; a later `--remote` that differs is refused (change it with `git remote set-url`).
+Authentication is your own git setup (SSH key, credential helper, `gh auth setup-git`): a URL with a
+password or token in it is refused, so it never ends up in `.git/config`.
+
+Before pushing, the export refuses when the folder:
+- has uncommitted changes (re-run `export`, or commit them yourself),
+- has any skill `evals/` committed (they hold redacted snippets of your sessions),
+- is inside `learned/`, which is never pushed.
+
+After a push it prints how to install the plugin anywhere Claude Code can reach the remote:
+
+```
+/plugin marketplace add me/my-tools
+/plugin install my-tools@my-tools
+```
 
 ## Memory paths: short-term and long-term (`refine/synapse.py`)
 
