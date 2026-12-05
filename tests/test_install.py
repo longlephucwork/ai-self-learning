@@ -110,7 +110,7 @@ class Installer(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_simple_install_is_one_question(self):
-        rc, out = self.run_interactive("")                                        # Enter = yes
+        rc, out = self.run_interactive("", sandbox_backend="unshare")             # Enter = yes, has a sandbox
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.prompts), 1, self.prompts)                         # exactly one question
         for line in ("log your Claude Code sessions", "learn in the background", 'say "learn this"',
@@ -328,7 +328,9 @@ class Installer(unittest.TestCase):
         with mock.patch.object(install, "wsl_version", return_value="WSL1"), redirect_stdout(out):
             self.assertTrue(install.check_prereqs())
         self.assertIn("WSL1, which has no network namespaces", out.getvalue())
-        rc, out = self.run_main("--yes", "--skip-tests")                      # not WSL here: no WSL warnings
+        from harness_lib import sandbox
+        with mock.patch.object(sandbox, "_backend", "unshare"):               # has a sandbox: no "use WSL" hint
+            rc, out = self.run_main("--yes", "--skip-tests")                  # not WSL here: no WSL warnings
         self.assertNotIn("WSL", out.replace("WSL gives", ""))
 
     def test_container_detection_and_hint(self):

@@ -374,7 +374,12 @@ def _frontmatter(text: str):
         for line in m.group(1).splitlines():
             if line.strip() and not line.startswith((" ", "\t", "#")) and ":" in line:
                 k, v = line.split(":", 1)
-                fm[k.strip()] = v.strip().strip("\"'")
+                v = v.strip()
+                if v.startswith("[") and v.endswith("]"):             # flow list, e.g. skills: [a, b]
+                    inner = v[1:-1].strip()
+                    fm[k.strip()] = [item.strip().strip("\"'") for item in inner.split(",")] if inner else []
+                else:
+                    fm[k.strip()] = v.strip("\"'")
     except Exception as e:
         return None, f"invalid YAML in the frontmatter: {e}"
     if not isinstance(fm, dict):
