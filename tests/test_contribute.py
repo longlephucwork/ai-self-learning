@@ -224,6 +224,22 @@ class Contribute(unittest.TestCase):
         r2 = export.export(["a"], dest, name="plug", version="0.1.0")  # pin the version: no manifest diff either
         self.assertIsNone(r2["commit"])
 
+    def test_re_export_later_with_nothing_new_still_makes_no_commit(self):
+        # The plugin README used to carry the export time to the second, so a re-export that crossed a
+        # second boundary committed a README-only change. Force the clock to move between exports.
+        from unittest import mock
+        from harness_lib import store
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        with mock.patch.object(store, "now", return_value="2026-01-01T00:00:00+00:00"):
+            export.export(["a"], dest, name="plug")
+        with mock.patch.object(store, "now", return_value="2026-06-01T12:34:56+00:00"):
+            r2 = export.export(["a"], dest, name="plug", version="0.1.0")
+        self.assertIsNone(r2["commit"])
+        self.assertIn("Version 0.1.0", (dest / "README.md").read_text())
+
     def test_unknown_name_is_rejected(self):
         self.save_registry()
         from contribute import export
