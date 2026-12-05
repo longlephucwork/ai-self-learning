@@ -338,7 +338,10 @@ def _bump_patch(version: str) -> str:
     return f"{major}.{minor}.{int(patch) + 1}"
 
 
-def _write_manifest(dest: Path, *, name: str | None, description: str | None, version: str | None) -> str:
+def _write_manifest(dest: Path, *, name: str | None, description: str | None, version: str | None,
+                    bump: bool = False) -> str:
+    """Write .claude-plugin/plugin.json. An explicit `version` wins; otherwise the existing version is kept
+    (or bumped one patch when `bump`), and a new manifest starts at 0.1.0."""
     manifest_dir = dest / ".claude-plugin"
     manifest_dir.mkdir(parents=True, exist_ok=True)
     path = manifest_dir / "plugin.json"
@@ -352,7 +355,8 @@ def _write_manifest(dest: Path, *, name: str | None, description: str | None, ve
     if version:
         manifest["version"] = version
     elif "version" in manifest:
-        manifest["version"] = _bump_patch(manifest["version"])
+        if bump:
+            manifest["version"] = _bump_patch(manifest["version"])
     else:
         manifest["version"] = "0.1.0"
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -386,6 +390,15 @@ def _git_identity(dest: Path) -> list[str]:
     return [] if have else ["-c", "user.name=ai-self-learning-export", "-c", "user.email=export@localhost"]
 
 
+def _has_changes(dest: Path) -> bool:
+    """True when DIR differs from its last commit (or has no commit yet)."""
+    _ensure_git(dest)
+    ident = _git_identity(dest)
+    subprocess.run(["git", "-C", str(dest), *ident, "add", "-A"], check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(dest), "diff", "--cached", "--quiet"],
+                          capture_output=True).returncode != 0
+
+
 def _git_commit(dest: Path, message: str) -> str | None:
     _ensure_git(dest)
     ident = _git_identity(dest)
@@ -406,6 +419,11 @@ def export(names: list[str], dest: Path, *, name: str | None = None, description
         raise ExportError("nothing to export")
     items = exportable()
     dest.mkdir(parents=True, exist_ok=True)
+    old_manifest = dest / ".claude-plugin" / "plugin.json"
+    had_version = old_manifest.is_file() and \
+        "version" in json.loads(old_manifest.read_text(encoding="utf-8"))
+    # Write everything at the current version first; bump only if the plugin actually changed, so a
+    # re-export with nothing new makes no commit and no new version.
     plugin_name = _write_manifest(dest, name=name, description=description, version=version)
 
     added = []
@@ -429,6 +447,10 @@ def export(names: list[str], dest: Path, *, name: str | None = None, description
         _update_mcp_json(dest, plugin_name, tool_names)
     _write_marketplace(dest, plugin_name)
     _write_readme(dest, plugin_name)
+    if version is None and had_version and _has_changes(dest):
+        _write_manifest(dest, name=plugin_name, description=None, version=None, bump=True)
+        _write_marketplace(dest, plugin_name)
+        _write_readme(dest, plugin_name)
 
     message = f"export: {', '.join(added)}" + ("\n\n" + "\n".join(notes) if notes else "")
     if remote is not None:
@@ -567,7 +589,7 @@ def main(argv=None):
     p.add_argument("--dest", required=True, help="plugin folder to create or update")
     p.add_argument("--name", help="plugin name (kebab-case); defaults to the dest folder's name")
     p.add_argument("--description", help="plugin description")
-    p.add_argument("--version", help="plugin version (default: bump the patch version, or 0.1.0 if new)")
+    p.add_argument("--version", help="plugin version (default: bump the patch version when the export changed something, or 0.1.0 if new)")
     p.add_argument("--remote", help="after exporting, push DIR to this git remote (URL, path, or GitHub owner/repo)")
     p.add_argument("--branch", default="main", help="remote branch to push to (default: main)")
     p = sub.add_parser("push", help="push an already-exported plugin folder to a git remote")

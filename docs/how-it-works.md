@@ -398,7 +398,7 @@ The destination gets (or already has) a `.claude-plugin/plugin.json` manifest, a
 `.claude-plugin/marketplace.json` (so the folder is also a marketplace once pushed), a `README.md`
 listing its current contents, and becomes its own git repo if it isn't one; each export is one
 commit (the patch version bumps automatically unless `--version` is given), so you can see and revert
-what changed.
+what changed. A re-export that changes nothing makes no commit and keeps the version as it is.
 
 ### Exporting remotely
 

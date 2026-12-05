@@ -224,6 +224,50 @@ class Contribute(unittest.TestCase):
         r2 = export.export(["a"], dest, name="plug", version="0.1.0")  # pin the version: no manifest diff either
         self.assertIsNone(r2["commit"])
 
+    def test_re_export_with_nothing_new_keeps_the_version_and_makes_no_commit(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        r1 = export.export(["a"], dest, name="plug")
+        r2 = export.export(["a"], dest, name="plug")  # no pinned version
+        self.assertIsNone(r2["commit"])
+        self.assertEqual(json.loads((dest / ".claude-plugin" / "plugin.json").read_text())["version"], "0.1.0")
+        market = json.loads((dest / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(market["plugins"][0]["version"], "0.1.0")
+        self.assertIn("Version 0.1.0", (dest / "README.md").read_text())
+        self.assertEqual(subprocess.run(["git", "-C", str(dest), "status", "--porcelain"], capture_output=True,
+                                        text=True).stdout, "")
+        self.assertIsNotNone(r1["commit"])
+
+    def test_re_export_of_a_changed_skill_bumps_the_version_once(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug")
+        (self.root / "skills" / "a" / "SKILL.md").write_text("---\nname: a\ndescription: A skill\n---\n\nNew steps.\n")
+        r2 = export.export(["a"], dest, name="plug")
+        self.assertIsNotNone(r2["commit"])
+        self.assertEqual(json.loads((dest / ".claude-plugin" / "plugin.json").read_text())["version"], "0.1.1")
+        market = json.loads((dest / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(market["plugins"][0]["version"], "0.1.1")
+        self.assertIn("Version 0.1.1", (dest / "README.md").read_text())
+        r3 = export.export(["a"], dest, name="plug")
+        self.assertIsNone(r3["commit"])
+        self.assertEqual(json.loads((dest / ".claude-plugin" / "plugin.json").read_text())["version"], "0.1.1")
+
+    def test_re_export_with_a_new_description_bumps_the_version(self):
+        self.add_skill("a", "A skill")
+        self.save_registry()
+        from contribute import export
+        dest = self.t / "plugin"
+        export.export(["a"], dest, name="plug")
+        r2 = export.export(["a"], dest, name="plug", description="Better words.")
+        self.assertIsNotNone(r2["commit"])
+        manifest = json.loads((dest / ".claude-plugin" / "plugin.json").read_text())
+        self.assertEqual((manifest["version"], manifest["description"]), ("0.1.1", "Better words."))
+
     def test_re_export_later_with_nothing_new_still_makes_no_commit(self):
         # The plugin README used to carry the export time to the second, so a re-export that crossed a
         # second boundary committed a README-only change. Force the clock to move between exports.
